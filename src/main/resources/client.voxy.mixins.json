@@ -1,0 +1,39 @@
+{
+  "required": true,
+  "minVersion": "0.8.5",
+  "refmap": "voxy.refmap.json",
+  "package": "me.cortex.voxy.client.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "client": [
+    "okzoomer.MixinZoomUtils",
+    "iris.CustomUniformsAccessor",
+    "iris.IrisRenderingPipelineAccessor",
+    "iris.MixinIris",
+    "iris.MixinPipelineManager",
+    "iris.MixinIrisRenderingPipeline",
+    "iris.MixinIrisSamplers",
+    "iris.MixinLevelRenderer",
+    "iris.MixinMatrixUniforms",
+    "iris.MixinPackRenderTargetDirectives",
+    "iris.MixinProgramSet",
+    "iris.MixinShaderPackSourceNames",
+    "iris.MixinStandardMacros",
+    "minecraft.MixinClientPacketListener",
+    "minecraft.MixinFogRenderer",
+    "minecraft.MixinGameRenderer",
+    "minecraft.MixinLevelRenderer",
+    "minecraft.MixinMinecraft",
+    "minecraft.MixinModelManager",
+    "minecraft.MixinRenderSystem",
+    "nvidium.MixinRenderPipeline",
+    "sodium.MixinCloudRenderer",
+    "sodium.MixinDefaultChunkRenderer",
+    "sodium.MixinRenderSectionManager"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "overwrites": {
+    "requireAnnotations": true
+  }
+}

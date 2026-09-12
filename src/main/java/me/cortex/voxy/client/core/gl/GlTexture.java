@@ -1,0 +1,112 @@
+package me.cortex.voxy.client.core.gl;
+
+import me.cortex.voxy.common.util.TrackedObject;
+
+import static org.lwjgl.opengl.GL11.GL_RGBA8;
+import static org.lwjgl.opengl.GL11C.*;
+import static org.lwjgl.opengl.GL30.GL_DEPTH24_STENCIL8;
+import static org.lwjgl.opengl.GL45C.*;
+
+public class GlTexture extends TrackedObject {
+    public final int id;
+    private final int type;
+    private int format;
+    private int width;
+    private int height;
+    private int levels;
+    private boolean hasAllocated;
+
+    public GlTexture() {
+        this(GL_TEXTURE_2D);
+    }
+
+    public GlTexture(int type) {
+        this.id = glCreateTextures(type);
+        this.type = type;
+    }
+
+    private GlTexture(int type, boolean useGenTypes) {
+        if (useGenTypes) {
+            this.id = glGenTextures();
+        } else {
+            this.id = glCreateTextures(type);
+        }
+        this.type = type;
+    }
+
+    public GlTexture store(int format, int levels, int width, int height) {
+        if (this.hasAllocated) {
+            throw new IllegalStateException("Texture already allocated");
+        }
+        this.hasAllocated = true;
+
+        this.format = format;
+        if (this.type == GL_TEXTURE_2D) {
+            glTextureStorage2D(this.id, levels, format, width, height);
+            this.width = width;
+            this.height = height;
+            this.levels = levels;
+        } else {
+            throw new IllegalStateException("Unknown texture type");
+        }
+        return this;
+    }
+
+    @Override
+    public void free() {
+        this.hasAllocated = false;
+        super.free0();
+        glDeleteTextures(this.id);
+    }
+
+    public int getWidth() {
+        this.assertAllocated();
+        return this.width;
+    }
+
+    public int getHeight() {
+        this.assertAllocated();
+        return this.height;
+    }
+
+    public int getFormat() {
+        this.assertAllocated();
+        return this.format;
+    }
+
+    public int getPixelTransferFormat() {
+        this.assertAllocated();
+        return switch (this.format) {
+            case GL_RGBA8 -> GL_RGBA;
+            case GL_RG16F -> GL_RG;
+            case GL_R32UI -> GL_RED_INTEGER;
+            case GL_R32F -> GL_RED;
+            case GL_DEPTH_COMPONENT24,GL_DEPTH_COMPONENT32F,GL_DEPTH_COMPONENT32 -> GL_DEPTH_COMPONENT;
+            case GL_DEPTH24_STENCIL8 -> GL_DEPTH_STENCIL;
+            default -> throw new IllegalStateException("Unknown format");
+        };
+    }
+
+    public void assertAllocated() {
+        if (!this.hasAllocated) {
+            throw new IllegalStateException("Texture not yet allocated");
+        }
+    }
+
+    public GlTexture zero() {
+        this.assertAllocated();
+        int type = switch (this.format) {
+            case GL_R32UI -> GL_UNSIGNED_INT;
+            case GL_RGBA8 -> GL_INT;
+            case GL_R32F,GL_DEPTH_COMPONENT24,GL_DEPTH_COMPONENT32F,GL_DEPTH_COMPONENT32, GL_RG16F -> GL_FLOAT;
+            case GL_DEPTH24_STENCIL8 -> GL_UNSIGNED_INT_24_8;
+            case GL_DEPTH32F_STENCIL8 -> GL_FLOAT_32_UNSIGNED_INT_24_8_REV;
+            default -> throw new IllegalStateException("Unknown format");
+        };
+        for (int lvl = 0; lvl < this.levels; lvl++) {
+            nglClearTexImage(this.id, lvl, this.getPixelTransferFormat(), type, 0);
+        }
+        return this;
+    }
+
+}

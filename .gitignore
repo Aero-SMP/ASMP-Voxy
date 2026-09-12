@@ -1,0 +1,26 @@
+# Project exclude paths
+.gradle/
+.idea/
+build/
+run/
+out/
+logs/
+deploy.properties
+
+bin/
+.classpath
+.project
+*.launch
+.settings/
+__pycache__/
+*.pyc
+
+.vscode/
+*.xml
+
+# Rust server build output and local state
+rust-server/target/
+rust-server/voxy-server.toml
+
+# Local Codex architecture and correctness work queue
+/project_audit/
