@@ -48,6 +48,7 @@ public abstract class MixinLevelRenderer implements IGetVoxyRenderSystem {
         this.voxy$shutdownRenderer();
     }
 
+
     @Override
     public void voxy$shutdownRenderer() {
         if (this.renderer != null) {

@@ -141,6 +141,7 @@ public class NormalRenderPipeline extends AbstractRenderPipeline {
         }
     }
 
+
     @Override
     public void setupAndBindOpaque(Viewport viewport) {
         this.fb.bind();

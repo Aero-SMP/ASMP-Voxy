@@ -723,6 +723,7 @@ public class VoxyRenderSystem {
         return viewport;
     }
 
+
     public void renderOpaque(Viewport viewport) {
         if (viewport == null || !this.shaderReload.drawable()) {
             return;
@@ -737,6 +738,22 @@ public class VoxyRenderSystem {
         for (int i = 0; i < oldBufferBindings.length; i++) {
             oldBufferBindings[i] = glGetIntegeri(GL_SHADER_STORAGE_BUFFER_BINDING, i);
         }
+
+        // Flywheel's indirect/cull path runs after us and reads this state; save everything our
+        // passes clobber so a leftover binding (indirect/parameter/element buffer, depthMask,
+        // blend, colorMask) cannot make it drop dynamic draws (e.g. Create rotating shafts).
+        final boolean oldDepthMask = glGetBoolean(GL_DEPTH_WRITEMASK);
+        final int oldDepthFunc = glGetInteger(GL_DEPTH_FUNC);
+        final boolean oldBlend = glIsEnabled(GL_BLEND);
+        final boolean[] oldColorMask = new boolean[4];
+        try (var stack = org.lwjgl.system.MemoryStack.stackPush()) {
+            var cm = stack.malloc(4);
+            glGetBooleanv(GL_COLOR_WRITEMASK, cm);
+            for (int i = 0; i < 4; i++) oldColorMask[i] = cm.get(i) != 0;
+        }
+        final int oldDrawIndirect = glGetInteger(org.lwjgl.opengl.GL40C.GL_DRAW_INDIRECT_BUFFER_BINDING);
+        final int oldParamBuffer = glGetInteger(org.lwjgl.opengl.ARBIndirectParameters.GL_PARAMETER_BUFFER_BINDING_ARB);
+        final int oldElemBuffer = glGetInteger(org.lwjgl.opengl.GL15C.GL_ELEMENT_ARRAY_BUFFER_BINDING);
 
 
         int oldFB = GL11.glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
@@ -798,6 +815,14 @@ public class VoxyRenderSystem {
                 glBindBufferBase(GL_SHADER_STORAGE_BUFFER, i, oldBufferBindings[i]);
             }
 
+
+            org.lwjgl.opengl.GL15C.glBindBuffer(org.lwjgl.opengl.GL40C.GL_DRAW_INDIRECT_BUFFER, oldDrawIndirect);
+            org.lwjgl.opengl.GL15C.glBindBuffer(org.lwjgl.opengl.ARBIndirectParameters.GL_PARAMETER_BUFFER_ARB, oldParamBuffer);
+            org.lwjgl.opengl.GL15C.glBindBuffer(org.lwjgl.opengl.GL15C.GL_ELEMENT_ARRAY_BUFFER, oldElemBuffer);
+            glDepthMask(oldDepthMask);
+            glDepthFunc(oldDepthFunc);
+            if (oldBlend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+            glColorMask(oldColorMask[0], oldColorMask[1], oldColorMask[2], oldColorMask[3]);
             //((SodiumShader) Iris.getPipelineManager().getPipelineNullable().getSodiumPrograms().getProgram(DefaultTerrainRenderPasses.CUTOUT).getInterface()).setupState(DefaultTerrainRenderPasses.CUTOUT, fogParameters);
         }
 
