@@ -226,6 +226,9 @@ async fn serve_regional_connection(
                 let lane_responder = responder.clone();
                 tokio::spawn(async move {
                     if let Err(error) = serve_section_lane(lane_responder, section_send, section_recv).await {
+                        if std::env::var_os("VOXY_LOG_SHARDS").is_none() {
+                            return;
+                        }
                         eprintln!("regional section lane ended: {error:#}");
                     }
                 });

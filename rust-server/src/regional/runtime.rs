@@ -867,18 +867,20 @@ impl RegionalRuntime {
             }
         };
         self.install(region, result)?;
-        eprintln!(
-            "{}: regional shard ({},{}) generation {} chunks={}/{} sections={:?} reused={} bytes={}",
-            self.dimension,
-            coordinate.0,
-            coordinate.1,
-            generation,
-            built.stats.generated_chunks,
-            built.stats.chunks_read,
-            built.stats.sections_by_level,
-            built.stats.reused_sections,
-            built.stats.output_bytes
-        );
+        if std::env::var_os("VOXY_LOG_SHARDS").is_some() {
+            eprintln!(
+                "{}: regional shard ({},{}) generation {} chunks={}/{} sections={:?} reused={} bytes={}",
+                self.dimension,
+                coordinate.0,
+                coordinate.1,
+                generation,
+                built.stats.generated_chunks,
+                built.stats.chunks_read,
+                built.stats.sections_by_level,
+                built.stats.reused_sections,
+                built.stats.output_bytes
+            );
+        }
         // Never pair old source metadata with new terrain, even if the sidecar write fails.
         write_lock(&self.sources)?.remove(&coordinate);
         maintenance.retry.insert(
