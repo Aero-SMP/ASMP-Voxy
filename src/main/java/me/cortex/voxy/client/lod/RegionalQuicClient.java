@@ -68,9 +68,10 @@ final class RegionalQuicClient implements AutoCloseable {
             throw new IOException("invalid Voxy QUIC endpoint");
         QuicClientConnection connection = null;
         try {
+            TransportTrace.event("connecting", null);
             var owner = new ConnectionOwner();
             connection = QuicClientConnection.newBuilder()
-                    .socketFactory(ignored -> new RoutedDatagramSocket(ClientLodDebug.quicSocket(), token))
+                    .socketFactory(ignored -> new RoutedDatagramSocket(TransportTrace.socket(), token))
                     .host(TLS_SERVER_NAME).proxy(address.getHostAddress()).port(port)
                     .applicationProtocol(alpn).connectTimeout(Duration.ofSeconds(5))
                     .maxIdleTimeout(Duration.ofSeconds(60)).defaultStreamReceiveBufferSize(STREAM_RECEIVE_BYTES)
@@ -85,6 +86,7 @@ final class RegionalQuicClient implements AutoCloseable {
                     : address.getHostAddress() + ':' + port;
             var result = new RegionalQuicClient(connection, stream, host);
             owner.publish(result);
+            TransportTrace.event("connected", null);
             result.workers.submit(result::readControls); result.workers.submit(result.controlWriter);
             return result;
         } catch (Throwable failure) {
@@ -217,6 +219,8 @@ final class RegionalQuicClient implements AutoCloseable {
         try {
             while (!this.closed.get()) {
                 var incoming = RegionalProtocol.readControl(this.controlInput);
+                if (incoming instanceof RegionalProtocol.ServerHello) TransportTrace.event("hello", null);
+                if (incoming instanceof RegionalProtocol.Manifest) TransportTrace.event("manifest", null);
                 if (incoming instanceof RegionalProtocol.CatalogMessage catalog) {
                     remember(this.receiver.catalog(catalog));
                     continue;
@@ -260,6 +264,7 @@ final class RegionalQuicClient implements AutoCloseable {
                 try {
                     switch (frame) {
                         case RegionalProtocol.SectionReply reply -> {
+                            TransportTrace.section();
                             RegionalSectionCodec.BoundCatalog binding = null;
                             if (reply.content().kind() == LocalSection.DATA)
                                 binding = this.catalogues.computeIfAbsent(reply.content().catalog(), ignored -> new CompletableFuture<>()).get();
@@ -292,6 +297,7 @@ final class RegionalQuicClient implements AutoCloseable {
     }
     private void fail(Throwable cause) {
         if (this.failure.compareAndSet(null, cause == null ? new IOException("regional QUIC connection failed") : cause)) {
+            TransportTrace.event("transport", this.failure.get());
             signalActivity(); close();
         }
     }
@@ -299,6 +305,7 @@ final class RegionalQuicClient implements AutoCloseable {
     private IOException closedFailure() { return new IOException("Voxy regional QUIC connection is closed", this.failure.get()); }
     @Override public void close() {
         if (!this.closed.compareAndSet(false, true)) return;
+        TransportTrace.event("closed", null);
         this.controlWriter.close();
         this.discoveryReady.completeExceptionally(closedFailure());
         for (var lane : this.lanes) lane.stop();

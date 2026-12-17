@@ -133,7 +133,11 @@ public final class ClientSession {
                 if (outcome == null) return;
                 this.attempt.close(); this.attempt = null;
                 this.retry = System.nanoTime() + RETRY_DELAY_NANOS;
-                if (outcome.failure() != null) { view.lastConnectionFailure = outcome.failure(); return; }
+                if (outcome.failure() != null) {
+                    TransportTrace.event("discovery", outcome.failure());
+                    view.lastConnectionFailure = outcome.failure();
+                    return;
+                }
                 view.lastConnectionFailure = null;
                 this.quic = outcome.connection(); if (this.epoch == 0) this.epoch = 1;
                 long epoch = this.epoch;
@@ -322,6 +326,10 @@ public final class ClientSession {
 
     static void tick() {
         Minecraft minecraft = Minecraft.getInstance();
+        String notice = TransportTrace.notice();
+        if (notice != null && minecraft.player != null) {
+            minecraft.gui.getChat().addMessage(net.minecraft.network.chat.Component.literal(notice));
+        }
         ClientLevel level = minecraft.level;
         VoxyRenderSystem renderer = level == null ? null : IGetVoxyRenderSystem.getNullable();
         if (level == null || minecraft.player == null || renderer == null) {
@@ -1346,6 +1354,7 @@ public final class ClientSession {
         }
         void resetConnection(Throwable cause) {
             this.markPublicationsDirty();
+            TransportTrace.event("reconnect", cause);
             this.lastConnectionFailure = cause;
             this.reconnects++;
             Logger.warn("Regional Voxy connection failed; preserving installed geometry and "

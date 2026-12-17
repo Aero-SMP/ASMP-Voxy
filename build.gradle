@@ -190,9 +190,26 @@ tasks.register('debugJar', Jar) {
     manifest.attributes('Implementation-Version': modVersion)
     from(sourceSets.main.output) {
         exclude 'me/cortex/voxy/client/lod/ClientLodDebug.class'
+        exclude 'me/cortex/voxy/client/lod/TransportTrace.class'
         exclude 'META-INF/neoforge.mods.toml'
     }
     from sourceSets.debug.output
+    addEmbeddedClientClasses(delegate)
+}
+
+// The player-facing debug build retains the normal client, renderer and mod
+// registrations. Only the local transport recorder and UDP counters are added.
+tasks.register('transportDebugJar', Jar) {
+    description = 'Build a standalone client with local Voxy connection diagnostics'
+    archiveClassifier.set('transport-debug')
+    manifest.attributes('Implementation-Version': modVersion)
+    from(sourceSets.main.output) {
+        exclude 'me/cortex/voxy/client/lod/TransportTrace.class'
+    }
+    from(sourceSets.debug.output) {
+        include 'me/cortex/voxy/client/lod/TransportTrace.class'
+        include 'me/cortex/voxy/client/lod/TransportDebugTelemetry*.class'
+    }
     addEmbeddedClientClasses(delegate)
 }
 

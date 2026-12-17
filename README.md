@@ -25,6 +25,20 @@ Java 21, Cargo, a Rust toolchain, and the system Zstd development library are re
 The client JAR is written to `build/libs/`. The matching server-controller JAR is written to
 `server/build/libs/` and embeds the release Linux x86-64 Rust executable.
 
+## Local transport diagnostics
+
+Run `./gradlew :transportDebugJar` for the player-facing diagnostic client. The
+`-transport-debug.jar` file in `build/libs/` includes the usual client and local
+QUIC counters. It leaves out the lab updater, screenshot upload, rendering
+overrides and automated test controls. Use one client installation method,
+either this JAR or a transformer that reconstructs it.
+
+Each connection attempt writes its phase, elapsed time, section count and UDP
+totals to `logs/voxy-transport.log` in the Minecraft instance. On failure it
+includes the exception chain and shows a local chat notice at most once per
+minute. The log starts over for a new client process and rolls over around
+1 MiB. Check the first failure before interpreting a later reconnect.
+
 ## Server configuration
 
 The controller creates `voxy-rust.toml` in the Minecraft server working directory if absent:
