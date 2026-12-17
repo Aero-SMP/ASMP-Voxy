@@ -2036,6 +2036,64 @@ fn inventory_state(availability: &crate::anvil::RegionAvailability, published: b
         6
     }
 }
+fn inventory_row(
+    dimension: u32,
+    revision: u64,
+    (x, z): (i32, i32),
+    availability: Option<&crate::anvil::RegionAvailability>,
+    published: bool,
+) -> Option<ControlMessage> {
+    // RegionalProtocol.readInventory rejects the entire connection outside this range.
+    // Anvil storage and Voxy section keys have a wider extent. Limit only discovery,
+    // including incremental removals, so those files and their caches remain intact.
+    const LIMIT: i32 = 58_594;
+    if !(-LIMIT..=LIMIT).contains(&x) || !(-LIMIT..=LIMIT).contains(&z) {
+        return None;
+    }
+    Some(ControlMessage::Inventory(InventoryRecord {
+        dimension,
+        revision,
+        state: availability.map_or(3, |entry| inventory_state(entry, published)),
+        x,
+        z,
+        saved: availability.map_or([0; 16], |entry| entry.saved),
+    }))
+}
+
+#[test]
+fn inventory_rows_respect_client_extent_for_snapshots_changes_and_removals() {
+    let entry = crate::anvil::RegionAvailability {
+        file_marker: 0,
+        header_fingerprint: [0; 16],
+        external_stamp: [0; 16],
+        saved: [42; 16],
+        readable: true,
+    };
+    for (availability, published, state) in [
+        (Some(&entry), true, 1),
+        (Some(&entry), false, 6),
+        (None, false, 3),
+    ] {
+        for (x, z) in [(0, 0), (-58_594, 58_594), (58_594, -58_594)] {
+            assert_eq!(
+                inventory_row(1, 7, (x, z), availability, published),
+                Some(ControlMessage::Inventory(InventoryRecord {
+                    dimension: 1,
+                    revision: 7,
+                    state,
+                    x,
+                    z,
+                    saved: if state == 3 { [0; 16] } else { entry.saved },
+                }))
+            );
+        }
+        for v in [-58_595, 58_595, 92_424, i32::MIN, i32::MAX] {
+            assert!(inventory_row(1, 7, (v, 0), availability, published).is_none());
+            assert!(inventory_row(1, 7, (-1, v), availability, published).is_none());
+        }
+    }
+}
+
 fn discovery_priority(session: &Session, send: &quinn::SendStream, dimension: u32) -> Result<()> {
     let active = *session
         .active_dimension
@@ -2062,17 +2120,18 @@ async fn snapshot_inventory(
         .insert(dimension, Arc::downgrade(&runtime));
     let revision = runtime.inventory_revision();
     let known = runtime.inventory_known()?;
-    let record = |state, x, z, saved| {
-        ControlMessage::Inventory(InventoryRecord {
+    write_discovery(
+        send,
+        &ControlMessage::Inventory(InventoryRecord {
             dimension,
             revision,
-            state,
-            x,
-            z,
-            saved,
-        })
-    };
-    write_discovery(send, &record(if known { 0 } else { 5 }, 0, 0, [0; 16])).await?;
+            state: if known { 0 } else { 5 },
+            x: 0,
+            z: 0,
+            saved: [0; 16],
+        }),
+    )
+    .await?;
     if !known {
         if session.state.tracing() {
             eprintln!(
@@ -2084,23 +2143,25 @@ async fn snapshot_inventory(
     }
     let mut after = None;
     let mut rows = 0u64;
+    let mut outside_extent = 0u64;
     while let Some((coordinate, availability, published)) = runtime.inventory_after(after)? {
-        write_discovery(
-            send,
-            &record(
-                inventory_state(&availability, published),
-                coordinate.0,
-                coordinate.1,
-                availability.saved,
-            ),
-        )
-        .await?;
         after = Some(coordinate);
+        let Some(row) = inventory_row(
+            dimension,
+            revision,
+            coordinate,
+            Some(&availability),
+            published,
+        ) else {
+            outside_extent += 1;
+            continue;
+        };
+        write_discovery(send, &row).await?;
         rows += 1;
     }
     if session.state.tracing() {
         eprintln!(
-            "VOXY_INVENTORY_SNAPSHOT session={} dimension={dimension} revision={revision} known=true rows={rows}",
+            "VOXY_INVENTORY_SNAPSHOT session={} dimension={dimension} revision={revision} known=true rows={rows} outside_extent={outside_extent}",
             session.id
         );
     }
@@ -2242,20 +2303,11 @@ async fn discovery_loop(session: Arc<Session>, send: &mut quinn::SendStream) -> 
                     continue;
                 }
                 for (coordinate, availability, published) in updates.iter() {
-                    write_discovery(
-                        send,
-                        &ControlMessage::Inventory(InventoryRecord {
-                            dimension: id,
-                            revision,
-                            state: availability
-                                .as_ref()
-                                .map_or(3, |entry| inventory_state(entry, *published)),
-                            x: coordinate.0,
-                            z: coordinate.1,
-                            saved: availability.as_ref().map_or([0; 16], |entry| entry.saved),
-                        }),
-                    )
-                    .await?;
+                    if let Some(row) =
+                        inventory_row(id, revision, *coordinate, availability.as_ref(), *published)
+                    {
+                        write_discovery(send, &row).await?;
+                    }
                 }
             }
             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
