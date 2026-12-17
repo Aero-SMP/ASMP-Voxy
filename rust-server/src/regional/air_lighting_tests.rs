@@ -7,7 +7,7 @@ use crate::{
 };
 use fastnbt::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
     path::PathBuf,
     sync::{
@@ -194,7 +194,7 @@ fn corrupt_incremental_reuse_falls_back_once_and_matches_clean_full_build() {
             Ok(())
         });
         let start = std::time::Instant::now();
-        let report = runtime.refresh(1).unwrap();
+        let report = runtime.after_interval(1).unwrap();
         eprintln!(
             "corrupt reuse x={x} recovery_us={}",
             start.elapsed().as_micros()
@@ -251,13 +251,13 @@ fn final_full_and_incremental_snapshot_changes_defer_without_stale_fallback() {
             }
             Ok(())
         });
-        let report = runtime.refresh(1).unwrap();
+        let report = runtime.after_interval(1).unwrap();
         assert!(report.incomplete && report.changed.is_empty());
         assert_eq!(counts.borrow().0, usize::from(incremental));
         assert_eq!(counts.borrow().1, usize::from(!incremental));
         assert_eq!(runtime.region(-1, -1).unwrap().is_some(), incremental);
         drop(guard);
-        assert!(!runtime.refresh(2).unwrap().incomplete);
+        assert!(!runtime.after_interval(2).unwrap().incomplete);
     }
 }
 
@@ -277,11 +277,11 @@ fn unreadable_source_probe_does_not_trigger_equivalent_full_work() {
         assert_ne!(stage, "full");
         Ok(())
     });
-    assert!(runtime.refresh(1).unwrap().incomplete);
+    assert!(runtime.after_interval(1).unwrap().incomplete);
     assert_eq!(runtime.region(-1, -1).unwrap().unwrap().generation(), 1);
     drop(guard);
     f.save(1);
-    assert_eq!(runtime.refresh(2).unwrap().changed, vec![(-1, -1, 2)]);
+    assert_eq!(runtime.after_interval(2).unwrap().changed, vec![(-1, -1, 2)]);
 }
 
 #[test]
@@ -414,7 +414,7 @@ fn obsolete_or_missing_terrain_cannot_be_skipped_by_a_current_source_table() {
         let runtime = f.runtime();
         assert!(runtime.refresh(0).unwrap().changed.is_empty());
         f.save(1);
-        assert_eq!(runtime.refresh(0).unwrap().changed, vec![(-1, -1, 2)]);
+        assert_eq!(runtime.after_interval(1).unwrap().changed, vec![(-1, -1, 2)]);
     }
 }
 

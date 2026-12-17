@@ -275,19 +275,19 @@ mod order_tests {
         assert!(!runtime.confirmed_absent(0, 0)?);
         // Deletion observed after an offline interval, with no live removal event required.
         fs::remove_file(world.join("region/r.0.0.mca"))?;
-        runtime.refresh(0)?;
+        runtime.refresh(1)?;
         assert!(runtime.confirmed_absent(0, 0)?);
         // Failed directory enumeration revokes all absence evidence.
         fs::remove_dir(world.join("region"))?;
         fs::write(world.join("region"), [1])?;
-        assert!(runtime.refresh(1).unwrap().incomplete);
+        assert!(runtime.refresh(2).unwrap().incomplete);
         assert!(!runtime.confirmed_absent(0, 0)?);
         fs::remove_file(world.join("region"))?;
         fs::remove_dir(&world)?;
-        assert!(runtime.refresh(1).unwrap().incomplete);
+        assert!(runtime.refresh(3).unwrap().incomplete);
         assert!(!runtime.confirmed_absent(1, 0)?);
         fs::create_dir(&world)?;
-        runtime.refresh(2)?;
+        runtime.refresh(4)?;
         assert!(runtime.confirmed_absent(0, 0)?);
         drop(runtime);
         fs::remove_dir_all(root)?;

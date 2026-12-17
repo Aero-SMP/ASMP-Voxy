@@ -438,7 +438,13 @@ mod tests {
             .unwrap();
         table.write_atomic(&path).unwrap();
         assert_eq!(path.metadata().unwrap().len(), SOURCE_FILE_BYTES as u64);
-        assert_eq!(RegionSourceTable::open(&path).unwrap(), table);
+        // Delivery reconciliation is volatile. Check every persisted field and
+        // require a new reconciliation after opening the on-disk table.
+        assert!(table.reconciled);
+        let reopened = RegionSourceTable::open(&path).unwrap();
+        assert!(!reopened.reconciled);
+        table.reconciled = false;
+        assert_eq!(reopened, table);
         let _ = fs::remove_dir_all(root);
     }
 }

@@ -1,8 +1,23 @@
 use super::*;
 
+// Separate process namespaces can assign the same PID on consecutive runs.
+// Never measure a previous failure's saved results as a fresh import.
+fn measurement_root(name: &str) -> std::path::PathBuf {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "voxy-{name}-measure-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir(&root).unwrap();
+    root
+}
+
 #[test]
 fn partial_write_measurement() {
-    let root = std::env::temp_dir().join(format!("voxy-partial-measure-{}", std::process::id()));
+    let root = measurement_root("partial");
     fs::create_dir_all(root.join("world/region")).unwrap();
     fs::write(root.join("world/region/r.0.0.mca"), vec![0u8; 8192]).unwrap();
     let registry = Arc::new(RwLock::new(Registry::open(root.join("registry")).unwrap()));
@@ -31,8 +46,8 @@ fn partial_write_measurement() {
     );
     fs::remove_dir(&sidecar).unwrap();
     let start = Instant::now();
-    for _ in 0..2 {
-        runtime.refresh(1).unwrap();
+    for round in 1..=2 {
+        runtime.after_interval(round).unwrap();
     }
     let live = runtime.region(0, 0).unwrap().unwrap();
     let table = RegionSourceTable::open(&sidecar).unwrap();
@@ -56,7 +71,7 @@ use std::{
 
 #[test]
 fn identical_refresh_measurement() {
-    let root = std::env::temp_dir().join(format!("voxy-refresh-measure-{}", std::process::id()));
+    let root = measurement_root("refresh");
     fs::create_dir_all(root.join("world/region")).unwrap();
     for x in 0..8 {
         fs::write(
@@ -86,8 +101,8 @@ fn identical_refresh_measurement() {
     let initial_us = start.elapsed().as_micros();
     assert_eq!(published, 8);
     let start = Instant::now();
-    for _ in 0..100 {
-        assert!(runtime.refresh(0).unwrap().changed.is_empty());
+    for round in 1..=100 {
+        assert!(runtime.after_interval(round).unwrap().changed.is_empty());
     }
     let unchanged_us = start.elapsed().as_micros();
     for x in 0..8 {
@@ -96,7 +111,7 @@ fn identical_refresh_measurement() {
         fs::write(root.join(format!("world/region/r.{x}.0.mca")), bytes).unwrap();
     }
     let start = Instant::now();
-    let metadata = runtime.refresh(0).unwrap();
+    let metadata = runtime.after_interval(101).unwrap();
     let metadata_us = start.elapsed().as_micros();
     assert_eq!(metadata.metadata_only, 8);
     assert!(metadata.changed.is_empty());

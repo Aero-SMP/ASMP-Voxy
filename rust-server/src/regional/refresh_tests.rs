@@ -52,18 +52,39 @@ impl Fixture {
     fn service(&self) -> RegionalService {
         fs::create_dir_all(self.root.join("other/region")).unwrap();
         fs::write(self.root.join("other/region/r.0.0.mca"), vec![0u8; 8192]).unwrap();
-        RegionalService::open(
+        let service = RegionalService::open(
             self.root.join("data"),
-            &BTreeMap::from([
-                (self.source.dimension.clone(), self.source.clone()),
-                (
-                    "z:other".into(),
-                    Arc::new(AnvilWorld::new("z:other".into(), self.root.join("other"))),
-                ),
-            ]),
+            &BTreeMap::new(),
             self.registry.clone(),
         )
-        .unwrap()
+        .unwrap();
+        // Match the Java server's dimension-definition step before any scan.
+        for (name, dir) in [("a:world", "world"), ("z:other", "other")] {
+            service
+                .define_dimension(
+                    name.into(),
+                    self.root.join(dir),
+                    -2,
+                    12,
+                    false,
+                    0.0,
+                    0.0,
+                    59_999_968.0,
+                )
+                .unwrap();
+        }
+        service
+    }
+}
+// These maintenance tests model successive poll intervals, without waiting
+// for the full wall clock cooldown. Keep retry rounds and disk state intact.
+impl RegionalRuntime {
+    pub(in crate::regional) fn after_interval(&self, round: u64) -> Result<RegionalRefresh> {
+        let delay = std::time::Duration::from_millis(self.freshness_millis.load(Ordering::Relaxed));
+        for last in self.freshness_attempts.lock().unwrap().values_mut() {
+            *last -= delay;
+        }
+        self.refresh(round)
     }
 }
 impl Drop for Fixture {
@@ -73,14 +94,16 @@ impl Drop for Fixture {
 }
 
 #[test]
-fn failures_preserve_removal_and_other_dimensions_and_once_is_truthful() {
+fn failures_preserve_removal_and_other_dimensions_and_report_incomplete() {
     let f = Fixture::new();
     f.save(0, 0);
     let service = f.service();
-    service.refresh_once().unwrap();
+    let first = service.refresh_all(0).unwrap();
+    assert!(!first.incomplete && first.failure.is_none() && !first.more_pending);
     let runtime = service.runtime("a:world").unwrap();
     let responder = service.responder("a:world", 1).unwrap();
-    responder.region(0, 0).unwrap();
+    responder.subscribe_region(0, 0).unwrap();
+    assert_eq!(runtime.test_subscription_count(), 1);
     let old = runtime.region(0, 0).unwrap().unwrap();
     let mut announcements = service.subscribe();
     fs::remove_file(f.source.region_dir().join("r.0.0.mca")).unwrap();
@@ -88,16 +111,24 @@ fn failures_preserve_removal_and_other_dimensions_and_once_is_truthful() {
     runtime.prioritize_region(-1, 0).unwrap();
     f.save(1, 0);
     fs::write(f.root.join("other/region/r.1.0.mca"), vec![0u8; 8192]).unwrap();
-    let error = service.refresh_once().unwrap_err();
-    assert!(error.to_string().contains("incomplete"));
+    let failed = service.refresh_all(1).unwrap();
+    assert!(failed.incomplete && failed.failure.is_some());
     let mut changes = Vec::new();
-    while let Ok(RegionalAnnouncement::Changed {
-        dimension,
-        region_x,
-        region_z,
-        generation,
-    }) = announcements.try_recv()
-    {
+    while let Ok(notice) = announcements.try_recv() {
+        let RegionalAnnouncement::Changed {
+            dimension,
+            region_x,
+            region_z,
+            generation,
+            ..
+        } = notice
+        else {
+            assert!(matches!(
+                notice,
+                RegionalAnnouncement::Discovery { .. } | RegionalAnnouncement::Ready { .. }
+            ));
+            continue;
+        };
         if generation != 0 {
             let serving = service
                 .runtime(&dimension)
@@ -118,8 +149,8 @@ fn failures_preserve_removal_and_other_dimensions_and_once_is_truthful() {
     assert!(!runtime.confirmed_absent(-1, 0).unwrap());
     assert_eq!(runtime.maintenance.lock().unwrap().retry.len(), 1);
     f.save(-1, 0);
-    assert!(service.refresh_all(0).unwrap().incomplete);
-    let recovered = service.refresh_all(1).unwrap();
+    assert!(service.refresh_all(1).unwrap().incomplete);
+    let recovered = service.refresh_all(2).unwrap();
     assert!(!recovered.incomplete);
     assert!(runtime.maintenance.lock().unwrap().retry.is_empty());
 }
@@ -129,7 +160,8 @@ fn inventory_failure_does_not_delete_and_other_dimension_progresses() {
     let f = Fixture::new();
     f.save(0, 0);
     let service = f.service();
-    service.refresh_once().unwrap();
+    let first = service.refresh_all(0).unwrap();
+    assert!(!first.incomplete && first.failure.is_none() && !first.more_pending);
     fs::rename(f.source.region_dir(), f.root.join("saved-region")).unwrap();
     fs::write(f.source.region_dir(), [1]).unwrap();
     fs::write(f.root.join("other/region/r.1.0.mca"), vec![0u8; 8192]).unwrap();
@@ -140,7 +172,20 @@ fn inventory_failure_does_not_delete_and_other_dimension_progresses() {
     assert!(runtime.region(0, 0).unwrap().is_some());
     assert!(matches!(
         announcements.try_recv().unwrap(),
-        RegionalAnnouncement::Changed { generation: 1, .. }
+        RegionalAnnouncement::Discovery { dimension, updates, .. }
+            if dimension == "a:world" && updates.is_empty()
+    ));
+    assert!(matches!(
+        announcements.try_recv().unwrap(),
+        RegionalAnnouncement::Discovery { dimension, .. } if dimension == "z:other"
+    ));
+    assert!(matches!(
+        announcements.try_recv().unwrap(),
+        RegionalAnnouncement::Changed { dimension, generation: 1, .. } if dimension == "z:other"
+    ));
+    assert!(matches!(
+        announcements.try_recv().unwrap(),
+        RegionalAnnouncement::Ready { dimension, region_x: 1, region_z: 0 } if dimension == "z:other"
     ));
     assert!(announcements.try_recv().is_err());
     // Startup with inaccessible source storage retains valid derived files, not absence.
@@ -187,13 +232,13 @@ fn candidates_are_fresh_and_final_source_change_never_falls_back() {
         }
         Ok(())
     });
-    let report = runtime.refresh(1).unwrap();
+    let report = runtime.after_interval(1).unwrap();
     assert!(report.incomplete && report.changed.is_empty());
     assert!(!counts.borrow().iter().any(|s| s == "full"));
     assert_eq!(runtime.region(0, 0).unwrap().unwrap().generation(), 1);
     drop(guard);
-    assert!(!runtime.refresh(2).unwrap().incomplete);
-    assert!(runtime.refresh(2).unwrap().changed.is_empty());
+    assert!(!runtime.after_interval(2).unwrap().incomplete);
+    assert!(runtime.after_interval(2).unwrap().changed.is_empty());
 }
 
 #[test]
@@ -229,7 +274,7 @@ fn failed_priority_rotates_and_natural_rediscovery_cannot_retry_same_round() {
     assert_eq!(counts.borrow()["r.0.0.vxregion"], 1);
     assert_eq!(counts.borrow()["r.1.0.vxregion"], 1);
     assert_eq!(runtime.maintenance.lock().unwrap().retry.len(), 2);
-    runtime.refresh(10).unwrap();
+    runtime.after_interval(10).unwrap();
     assert_eq!(counts.borrow()["r.0.0.vxregion"], 2);
     drop(guard);
     assert_eq!(runtime.refresh(11).unwrap().changed.len(), 1);
@@ -279,7 +324,7 @@ fn publication_boundaries_recover_without_wedging_or_reusing_generation() {
                 runtime = f.runtime();
             }
             for _ in 0..4 {
-                if !runtime.refresh(1).unwrap().more_pending {
+                if !runtime.after_interval(1).unwrap().more_pending {
                     break;
                 }
             }
@@ -290,7 +335,7 @@ fn publication_boundaries_recover_without_wedging_or_reusing_generation() {
                 runtime.maintenance.lock().unwrap().retry.is_empty(),
                 "{stage} restart={restart}"
             );
-            assert!(!runtime.refresh(2).unwrap().incomplete);
+            assert!(!runtime.after_interval(2).unwrap().incomplete);
             assert!(
                 fs::read_dir(&runtime.root).unwrap().all(|e| !e
                     .unwrap()
@@ -319,7 +364,7 @@ fn failed_sync_keeps_old_handle_until_durable_reconciliation() {
         }
         Ok(())
     });
-    let report = runtime.refresh(1).unwrap();
+    let report = runtime.after_interval(1).unwrap();
     assert!(report.incomplete && report.changed.is_empty());
     assert_eq!(
         RegionFile::open(runtime.terrain_path((0, 0)))
@@ -329,12 +374,12 @@ fn failed_sync_keeps_old_handle_until_durable_reconciliation() {
     );
     assert_eq!(runtime.region(0, 0).unwrap().unwrap().generation(), 1);
     assert!(!runtime.quarantine_generation(0, 0, 1).unwrap());
-    assert!(runtime.refresh(2).unwrap().changed.is_empty());
+    assert!(runtime.after_interval(2).unwrap().changed.is_empty());
     drop(guard);
-    assert_eq!(runtime.refresh(3).unwrap().changed, vec![(0, 0, 2)]);
+    assert_eq!(runtime.after_interval(3).unwrap().changed, vec![(0, 0, 2)]);
     assert_eq!(old.generation(), 1);
     assert_eq!(runtime.region(0, 0).unwrap().unwrap().generation(), 2);
-    runtime.refresh(3).unwrap(); // Reconstruct the missing baseline, never reuse generation 2.
+    runtime.after_interval(4).unwrap(); // Next sweep reconstructs the missing baseline.
     assert_eq!(runtime.region(0, 0).unwrap().unwrap().generation(), 3);
 }
 
@@ -355,11 +400,11 @@ fn deletion_cleanup_is_retryable_and_reappearance_cancels_it() {
                 }
                 Ok(())
             });
-            let report = runtime.refresh(1).unwrap();
+            let report = runtime.after_interval(1).unwrap();
             assert_eq!(report.removed, vec![(0, 0)]);
             assert!(report.incomplete);
             assert!(runtime.region(0, 0).unwrap().is_none());
-            assert!(runtime.refresh(2).unwrap().removed.is_empty());
+            assert!(runtime.after_interval(2).unwrap().removed.is_empty());
             drop(guard);
             if reappear {
                 f.save(0, 1);
@@ -367,12 +412,26 @@ fn deletion_cleanup_is_retryable_and_reappearance_cancels_it() {
                 drop(runtime);
                 runtime = f.runtime();
             }
-            let report = runtime.refresh(3).unwrap();
+            let report = runtime.after_interval(3).unwrap();
             assert!(!report.incomplete);
             assert_eq!(runtime.region(0, 0).unwrap().is_some(), reappear);
             assert!(runtime.maintenance.lock().unwrap().retry.is_empty());
         }
     }
+}
+
+#[test]
+fn published_region_keeps_its_generation_during_the_cooldown() {
+    let f = Fixture::new();
+    f.save(0, 0);
+    let runtime = f.runtime();
+    runtime.set_freshness_interval(60_000);
+    assert_eq!(runtime.refresh(0).unwrap().changed, vec![(0, 0, 1)]);
+    f.save(0, 7);
+    let early = runtime.refresh(1).unwrap();
+    assert!(early.changed.is_empty() && early.metadata_only == 0);
+    assert_eq!(runtime.region(0, 0).unwrap().unwrap().generation(), 1);
+    assert_eq!(runtime.after_interval(2).unwrap().metadata_only, 1);
 }
 
 #[test]
@@ -390,7 +449,7 @@ fn healthy_polling_has_no_candidate_reads_and_metadata_only_keeps_generation() {
     });
     let start = std::time::Instant::now();
     for _ in 0..100 {
-        assert!(!runtime.refresh(1).unwrap().more_pending);
+        assert!(!runtime.after_interval(1).unwrap().more_pending);
     }
     eprintln!(
         "refresh unchanged polls=100 elapsed_us={} retry_records={}",
@@ -399,11 +458,11 @@ fn healthy_polling_has_no_candidate_reads_and_metadata_only_keeps_generation() {
     );
     drop(guard);
     f.save(0, 1);
-    let report = runtime.refresh(2).unwrap();
+    let report = runtime.after_interval(2).unwrap();
     assert_eq!(report.metadata_only, 1);
     assert!(report.changed.is_empty());
     assert_eq!(runtime.region(0, 0).unwrap().unwrap().generation(), 1);
-    assert_eq!(runtime.refresh(2).unwrap().metadata_only, 0);
+    assert_eq!(runtime.after_interval(2).unwrap().metadata_only, 0);
 }
 
 #[test]
@@ -417,7 +476,12 @@ fn poisoned_shared_registry_is_not_a_local_retry() {
         panic!("injected registry poisoning");
     })
     .join();
-    assert!(runtime.refresh(0).unwrap_err().is::<crate::UnsafeState>());
+    assert!(
+        runtime
+            .after_interval(0)
+            .unwrap_err()
+            .is::<crate::UnsafeState>()
+    );
 }
 
 #[test]
@@ -435,20 +499,20 @@ fn failures_before_or_after_metadata_do_not_discard_successes() {
         f.save(1, 1);
         fs::remove_file(f.source.region_dir().join("r.2.0.mca")).unwrap();
         f.malformed(broken);
-        let report = runtime.refresh(1).unwrap();
+        let report = runtime.after_interval(1).unwrap();
         assert!(report.incomplete && !report.more_pending);
         assert_eq!(report.metadata_only, 2);
         assert_eq!(report.removed, vec![(2, 0)]);
         assert!(report.changed.is_empty());
         assert_eq!(runtime.region(0, 0).unwrap().unwrap().generation(), 1);
-        let report = runtime.refresh(1).unwrap();
+        let report = runtime.after_interval(1).unwrap();
         assert!(report.incomplete && report.removed.is_empty());
         assert_eq!(report.metadata_only, 0);
     }
 }
 
 #[test]
-fn once_source_instability_finishes_healthy_work_then_fails() {
+fn source_instability_finishes_healthy_work_then_reports_incomplete() {
     let f = Fixture::new();
     f.save(0, 0);
     f.save(1, 0);
@@ -459,13 +523,7 @@ fn once_source_instability_finishes_healthy_work_then_fails() {
         }
         Ok(())
     });
-    assert!(
-        service
-            .refresh_once()
-            .unwrap_err()
-            .to_string()
-            .contains("incomplete")
-    );
+    assert!(service.refresh_all(0).unwrap().incomplete);
     assert!(
         service
             .runtime("a:world")
@@ -540,7 +598,7 @@ fn process_exit_between_pair_publications_recovers() {
         assert_eq!(status.code(), Some(71));
         let runtime = f.runtime();
         assert_eq!(runtime.region(0, 0).unwrap().unwrap().generation(), 2);
-        let report = runtime.refresh(1).unwrap();
+        let report = runtime.after_interval(1).unwrap();
         assert!(!report.incomplete);
         let live = runtime.region(0, 0).unwrap().unwrap();
         let sidecar = RegionSourceTable::open(runtime.source_path((0, 0))).unwrap();
@@ -559,7 +617,8 @@ fn missing_or_changed_candidate_is_deferred_not_authoritative_absence() {
     let runtime = f.runtime();
     let path = f.source.region_dir().join("r.0.0.mca");
     let guard = faults::set(move |stage, _| {
-        if stage == "inventory" {
+        // The inventory has seen this file. Remove it before reading the candidate header.
+        if stage == "candidate" {
             fs::remove_file(&path)?;
         }
         Ok(())
@@ -568,7 +627,7 @@ fn missing_or_changed_candidate_is_deferred_not_authoritative_absence() {
     assert!(report.incomplete && report.removed.is_empty() && report.changed.is_empty());
     assert!(!runtime.confirmed_absent(0, 0).unwrap());
     drop(guard);
-    let report = runtime.refresh(1).unwrap();
+    let report = runtime.after_interval(1).unwrap();
     assert!(!report.incomplete);
     assert!(runtime.confirmed_absent(0, 0).unwrap());
 }
@@ -600,11 +659,11 @@ fn invalid_final_replacement_is_not_announced_or_overwritten() {
             }
             Ok(())
         });
-        let report = runtime.refresh(1).unwrap();
+        let report = runtime.after_interval(1).unwrap();
         assert!(report.incomplete && report.changed.is_empty());
         drop(guard);
         let bytes = fs::read(runtime.terrain_path((0, 0))).unwrap();
-        let report = runtime.refresh(2).unwrap();
+        let report = runtime.after_interval(2).unwrap();
         assert!(report.incomplete && report.changed.is_empty());
         if invalid_identity {
             assert_eq!(fs::read(runtime.terrain_path((0, 0))).unwrap(), bytes);
@@ -616,7 +675,7 @@ fn invalid_final_replacement_is_not_announced_or_overwritten() {
             old.generation()
         );
         if !invalid_identity {
-            let report = runtime.refresh(3).unwrap();
+            let report = runtime.after_interval(3).unwrap();
             assert!(!report.incomplete);
             assert_eq!(report.changed, vec![(0, 0, 3)]);
             assert!(runtime.maintenance.lock().unwrap().retry.is_empty());
